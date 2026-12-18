@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.bin
+*.gguf
+*.log
