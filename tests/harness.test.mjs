@@ -23,9 +23,9 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
   writeFileSync(model, 'mock');
   writeFileSync(sox, `#!${process.execPath}\nimport fs from 'node:fs';
     const audio = process.argv.at(-1);
-    fs.writeFileSync(${JSON.stringify(audioLog)}, audio);
     fs.writeFileSync(audio, Buffer.alloc(32044));
     process.on('SIGINT', () => process.exit(0));
+    fs.writeFileSync(${JSON.stringify(audioLog)}, audio);
     setInterval(() => {}, 1000);
   `, { mode: 0o700 });
   writeFileSync(whisper, `#!${process.execPath}\nimport fs from 'node:fs';
@@ -40,9 +40,15 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
   const extension = result.extensions[0];
   let input;
   let text = '';
+  let cursorOffset;
   let status = '';
   let focused = true;
-  const editor = {};
+  const editor = {
+    getCursor() {
+      const before = text.slice(0, cursorOffset ?? text.length).split('\n');
+      return { line: before.length - 1, col: before.at(-1).length };
+    },
+  };
   let factory = () => editor;
   const output = [];
   const notices = [];
@@ -56,7 +62,11 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
       getEditorComponent: () => factory,
       setEditorComponent(f) { factory = f; f?.(tui, {}, {}); },
       getEditorText: () => text,
-      pasteToEditor(value) { text += value; },
+      pasteToEditor(value) {
+        const offset = cursorOffset ?? text.length;
+        text = text.slice(0, offset) + value + text.slice(offset);
+        if (cursorOffset !== undefined) cursorOffset += value.length;
+      },
       setStatus(_key, value) { status = value ?? ''; },
       notify(message) { notices.push(message); },
       onTerminalInput(listener) { input = listener; return () => { input = undefined; }; },
@@ -82,11 +92,12 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
       assert.equal(text, ' ');
       assert.equal(existsSync(audioLog), false);
     });
-    await t.test('nonempty drafts and paste bypass hold interception', () => {
+    await t.test('Space tap works in nonempty drafts and paste bypasses interception', () => {
       text = 'existing draft';
-      assert.equal(input('\x1b[32;1:1u'), undefined);
+      assert.equal(input('\x1b[32;1:1u')?.consume, true);
+      input('\x1b[32;1:3u');
+      assert.equal(text, 'existing draft ');
       assert.equal(input('\x1b[200~ \x1b[201~'), undefined);
-      assert.equal(text, 'existing draft');
     });
     await t.test('a fast Space + character chord preserves the space', () => {
       text = '';
@@ -111,6 +122,27 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
       await until(() => text === 'dictated text');
       await until(() => status.includes('hold Space'));
     });
+    await t.test('successive holds continue a nonempty prompt with spacing', async () => {
+      for (let i = 0; i < 2; i++) {
+        rmSync(audioLog);
+        const previous = text;
+        input('\x1b[32;1:1u');
+        await until(() => existsSync(audioLog));
+        input('\x1b[32;1:3u');
+        await until(() => text === previous + ' dictated text');
+        await until(() => status.includes('hold Space'));
+      }
+    });
+    await t.test('dictation inserts at the cursor without replacing surrounding draft', async () => {
+      rmSync(audioLog);
+      text = 'before after'; cursorOffset = 6;
+      input('\x1b[32;1:1u');
+      await until(() => existsSync(audioLog));
+      input('\x1b[32;1:3u');
+      await until(() => text === 'before dictated text after');
+      await until(() => status.includes('hold Space'));
+      cursorOffset = undefined;
+    });
     await t.test('editing while transcribing preserves draft and holds transcript for explicit insertion', async () => {
       rmSync(audioLog);
       text = '';
@@ -123,7 +155,21 @@ test('Pi loader and terminal-input integration', { skip: !piRoot && 'Set PI_VOIC
       await until(() => status.includes('hold Space'));
       assert.equal(text, 'my draft');
       await extension.commands.get('voice').handler('insert', ctx);
-      assert.equal(text, 'my draft' + 'dictated text');
+      assert.equal(text, 'my draft dictated text');
+    });
+    await t.test('cursor movement without a key event also holds the transcript', async () => {
+      rmSync(audioLog);
+      text = 'keep this thought';
+      const previousNotices = notices.length;
+      input('\x1b[32;1:1u');
+      await until(() => existsSync(audioLog));
+      input('\x1b[32;1:3u');
+      await until(() => status.includes('transcribing'));
+      cursorOffset = 0;
+      await until(() => notices.slice(previousNotices).some(value => value.includes('held in memory')));
+      await until(() => status.includes('hold Space'));
+      assert.equal(text, 'keep this thought');
+      cursorOffset = undefined;
     });
     await t.test('Space is not intercepted outside main editor focus', () => {
       text = ''; focused = false;

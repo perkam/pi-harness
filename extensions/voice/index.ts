@@ -5,6 +5,7 @@ import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent
 import { isKeyRelease, matchesKey, type TUI, type Component } from "@earendil-works/pi-tui";
 import { LocalVoice, checkDependencies, validateConfig, type VoiceConfig } from "./local.ts";
 import { spaceEvent } from "./keys.ts";
+import { spacedTranscript, type Cursor } from "./draft.ts";
 
 export default function (pi: ExtensionAPI) {
   let teardown: (() => Promise<void>) | undefined;
@@ -23,29 +24,40 @@ export default function (pi: ExtensionAPI) {
     let enabled = process.env.TERM_PROGRAM === "ghostty";
     let protocolOn = false;
     let tui: TUI | undefined;
-    let editor: Component | undefined;
+    let editor: (Component & { getCursor?: () => Cursor }) | undefined;
     let held = false;
     let arming: ReturnType<typeof setTimeout> | undefined;
     let revision = 0;
     let recordingRevision = 0;
+    let recordingDraft = "";
+    let recordingCursor: string | undefined;
     let pendingText = "";
     let sawPress = false;
     let sawRelease = false;
     const focused = () => tui?.getFocusedComponent() === editor && editor !== undefined;
-    const emptyIdle = () => ctx.isIdle() && ctx.ui.getEditorText() === "";
+    const cursorSnapshot = () => JSON.stringify(editor?.getCursor?.());
+    const snapshotDraft = () => {
+      recordingRevision = revision;
+      recordingDraft = ctx.ui.getEditorText();
+      recordingCursor = cursorSnapshot();
+    };
+    const pasteTranscript = (text: string) => {
+      ctx.ui.pasteToEditor(spacedTranscript(text, ctx.ui.getEditorText(), editor?.getCursor?.()));
+    };
     const status = (text?: string) => { if (alive) ctx.ui.setStatus("local-voice", text); };
     const notice = (text: string, level: "info" | "warning" | "error" = "info") => {
       if (alive) ctx.ui.notify(text, level);
     };
     const voice = new LocalVoice(config, {
       state(state) {
-        if (state === "idle") status(enabled ? "Voice: hold Space (empty prompt)" : undefined);
+        if (state === "idle") status(enabled ? "Voice: hold Space to continue dictation" : undefined);
         else status(`Voice: ${state}${state === "recording" ? " ● — release Space; Esc cancels" : " — Esc cancels"}`);
       },
       text(text) {
         if (!alive) return;
-        if (focused() && emptyIdle() && revision === recordingRevision) {
-          ctx.ui.pasteToEditor(text);
+        if (focused() && ctx.isIdle() && revision === recordingRevision &&
+            ctx.ui.getEditorText() === recordingDraft && cursorSnapshot() === recordingCursor) {
+          pasteTranscript(text);
         } else {
           pendingText = text;
           notice("Voice transcript held in memory: editor changed or lost focus. Use /voice insert to insert it.");
@@ -60,9 +72,9 @@ export default function (pi: ExtensionAPI) {
       void voice.cancel();
     };
     const start = () => {
-      if (!emptyIdle()) { notice("Voice requires an empty prompt and an idle agent.", "warning"); return; }
+      if (!ctx.isIdle()) { notice("Voice requires an idle agent.", "warning"); return; }
       pendingText = "";
-      recordingRevision = revision;
+      snapshotDraft();
       try { voice.start(); }
       catch (e) { notice(`Cannot start local voice: ${String(e)}. Check /voice status.`, "error"); }
     };
@@ -105,7 +117,7 @@ export default function (pi: ExtensionAPI) {
         held = false;
         if (arming) {
           clearArming();
-          if (focused() && emptyIdle()) ctx.ui.pasteToEditor(" ");
+          if (focused() && ctx.isIdle()) ctx.ui.pasteToEditor(" ");
         } else if (voice.state === "starting" || voice.state === "recording") voice.stop();
         return { consume: true };
       }
@@ -127,12 +139,12 @@ export default function (pi: ExtensionAPI) {
         held = false;
         ctx.ui.pasteToEditor(" "); // Preserve a fast Space + next-character chord.
       }
-      if (enabled && protocolOn && focused() && emptyIdle() && voice.state === "idle" &&
+      if (enabled && protocolOn && focused() && ctx.isIdle() && voice.state === "idle" &&
           space?.encoded && space.type === "press") {
         held = true;
         arming = setTimeout(() => {
           arming = undefined;
-          if (held && focused() && emptyIdle()) start();
+          if (held && focused() && ctx.isIdle()) start();
         }, config.holdMs);
         return { consume: true };
       }
@@ -167,7 +179,7 @@ export default function (pi: ExtensionAPI) {
       } else if (arg === "on") {
         enabled = true;
         disableProtocol(); enableProtocol();
-        status("Voice: hold Space (empty prompt)");
+        status("Voice: hold Space to continue dictation");
       } else if (arg === "off") {
         enabled = false; cancel(); disableProtocol(); status();
       } else if (arg === "cancel") {
@@ -175,17 +187,17 @@ export default function (pi: ExtensionAPI) {
       } else if (arg === "insert") {
         if (!pendingText) notice("No pending voice transcript.");
         else if (!ctx.isIdle() || voice.state !== "idle") notice("Wait until Pi and voice input are idle.", "warning");
-        else { ctx.ui.pasteToEditor(pendingText); pendingText = ""; }
+        else { pasteTranscript(pendingText); pendingText = ""; }
       } else if (arg === "") {
         if (voice.state === "starting" || voice.state === "recording") {
           // Submitting the explicit stop command intentionally clears its own draft.
-          recordingRevision = revision;
+          snapshotDraft();
           voice.stop();
         } else if (voice.state === "idle") start();
         else notice("Voice is busy. Use Esc or /voice cancel to cancel.", "warning");
       } else notice("Usage: /voice [status|on|off|cancel|insert]");
     };
-    status(enabled ? "Voice: hold Space (empty prompt)" : undefined);
+    status(enabled ? "Voice: hold Space to continue dictation" : undefined);
   });
 
   let commandHandler: ((args: string) => Promise<void>) | undefined;

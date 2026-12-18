@@ -64,10 +64,12 @@ rather than silently replacing weights.
 
 ## Controls
 
-- **Hold Space** for 250 ms in an **empty, idle main editor**. Wait for the
-  `recording` indicator before speaking. Audio before that indicator is not kept.
-- **Release Space** to stop and transcribe. The transcript is inserted, not sent.
-- **Tap Space** to enter an ordinary space. A nonempty editor types normally.
+- **Hold Space** for 250 ms in the **idle main editor**, including a nonempty
+  prompt. Wait for the `recording` indicator before speaking. Audio before that
+  indicator is not kept. Repeat holds to continue the same thought.
+- **Release Space** to stop and transcribe. The transcript is inserted at the
+  cursor, not sent; the built-in editor adds separating spaces where needed.
+- **Tap Space** to enter an ordinary space, in empty or nonempty prompts.
 - **Escape / Ctrl+C** cancels active dictation. Switching focus away, opening an
   extension dialog, starting an agent run, or reloading also cancels it.
 - **`/voice`** starts recording; run it again to stop. This is the fallback if
@@ -77,7 +79,9 @@ rather than silently replacing weights.
 - **`/voice off` / `/voice on`** disables/enables hold-to-talk for this session.
 - **`/voice cancel`** cancels and clears a pending transcript.
 - **`/voice insert`** explicitly inserts a transcript held in memory when the
-  editor was edited or lost focus during transcription. It does not submit it.
+  draft or cursor changed or the editor lost focus during transcription. It does
+  not submit it. Custom editors without cursor access keep their own insertion
+  behavior without automatic spacing.
 
 Hold interception is enabled automatically only when `TERM_PROGRAM=ghostty`.
 The extension adds Kitty flag 8 (all key events) to Pi's flags 1+2+4 and enables

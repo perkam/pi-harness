@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LocalVoice, validateConfig, type VoiceConfig } from "../extensions/voice/local.ts";
 import { spaceEvent } from "../extensions/voice/keys.ts";
+import { spacedTranscript } from "../extensions/voice/draft.ts";
 
 async function until(predicate: () => boolean) {
   const deadline = Date.now() + 6000;
@@ -25,9 +26,9 @@ function fixture(options: { recorderFails?: boolean; transcriberFails?: boolean;
   writeFileSync(sox, `#!${process.execPath}\nimport fs from 'node:fs';
     if (${!!options.recorderFails}) process.exit(2);
     const path = process.argv.at(-1);
-    fs.writeFileSync(${JSON.stringify(log)}, path);
     fs.writeFileSync(path, Buffer.alloc(32044));
     process.on('SIGINT', () => process.exit(0));
+    fs.writeFileSync(${JSON.stringify(log)}, path);
     setInterval(() => {}, 1000);
   `, { mode: 0o700 });
   writeFileSync(whisper, `#!${process.execPath}\nimport fs from 'node:fs';
@@ -64,6 +65,19 @@ test("Space parser distinguishes press, repeat, release and ignores modified/pas
   for (const input of ["\x1b[32;3u", "\x1b[32;5:1u", "\x1b[200~ \x1b[201~", "  ", "x", "\x1b[32;1:3ux"]) {
     assert.equal(spaceEvent(input), undefined);
   }
+});
+
+test("transcript spacing preserves whitespace, punctuation and cursor context", () => {
+  assert.equal(spacedTranscript("next thought", "previous", { line: 0, col: 8 }), " next thought");
+  assert.equal(spacedTranscript("next thought", "previous ", { line: 0, col: 9 }), "next thought");
+  assert.equal(spacedTranscript("word", "before after", { line: 0, col: 6 }), " word");
+  assert.equal(spacedTranscript("word", "beforeafter", { line: 0, col: 6 }), " word ");
+  assert.equal(spacedTranscript("word", "before)", { line: 0, col: 6 }), " word");
+  assert.equal(spacedTranscript("word", "()", { line: 0, col: 1 }), "word");
+  assert.equal(spacedTranscript(", actually", "before", { line: 0, col: 6 }), ", actually");
+  assert.equal(spacedTranscript("word", "line one\nsecond", { line: 1, col: 6 }), " word");
+  assert.equal(spacedTranscript("word", "" , { line: 0, col: 0 }), "word");
+  assert.equal(spacedTranscript("word", "custom editor"), "word");
 });
 
 test("configuration rejects invalid limits", () => {
